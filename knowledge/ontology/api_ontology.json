@@ -1,0 +1,53 @@
+{
+  "name": "DocForge API Ontology",
+  "version": "1.0",
+  "description": "Lightweight ontology of concepts and relations used by the symbolic part of DocForge.",
+  "classes": {
+    "Endpoint": {
+      "description": "A REST API endpoint identified by an HTTP method and a path.",
+      "properties": ["method", "path", "summary", "description", "tags"]
+    },
+    "Parameter": {
+      "description": "An input value of an endpoint.",
+      "properties": ["name", "annotation", "location", "required", "default", "description"]
+    },
+    "DataModel": {
+      "description": "A structured request or response model (for example, a Pydantic model).",
+      "properties": ["name"]
+    },
+    "Field": {
+      "description": "A field of a data model.",
+      "properties": ["name", "annotation", "required", "default"]
+    },
+    "Rule": {
+      "description": "A declarative verification rule applied to generated documentation.",
+      "properties": ["id", "type", "severity", "message"]
+    }
+  },
+  "relations": [
+    {
+      "name": "hasParameter",
+      "from": "Endpoint",
+      "to": "Parameter",
+      "description": "An endpoint has input parameters."
+    },
+    {
+      "name": "usesModel",
+      "from": "Endpoint",
+      "to": "DataModel",
+      "description": "An endpoint uses a request or response data model."
+    },
+    {
+      "name": "hasField",
+      "from": "DataModel",
+      "to": "Field",
+      "description": "A data model contains fields."
+    },
+    {
+      "name": "validates",
+      "from": "Rule",
+      "to": "Endpoint",
+      "description": "A verification rule checks documentation for an endpoint."
+    }
+  ]
+}

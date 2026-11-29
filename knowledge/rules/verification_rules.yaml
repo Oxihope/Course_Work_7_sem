@@ -1,0 +1,50 @@
+rules:
+  - id: method_path_present
+    type: method_path_present
+    severity: error
+    message: "В тексте должны быть указаны HTTP-метод и путь эндпоинта."
+
+  - id: parameters_mentioned
+    type: parameters_mentioned
+    severity: error
+    message: "Все параметры эндпоинта должны быть упомянуты в описании."
+
+  - id: request_model_fields_mentioned
+    type: model_fields_mentioned
+    severity: warning
+    message: "Поля модели запроса должны быть упомянуты в описании."
+    params:
+      model: request
+
+  - id: response_model_fields_mentioned
+    type: model_fields_mentioned
+    severity: warning
+    message: "Поля модели ответа должны быть упомянуты в описании."
+    params:
+      model: response
+
+  - id: example_present
+    type: code_block_present
+    severity: warning
+    message: "В описании должен быть пример запроса или ответа."
+    params:
+      min_blocks: 1
+
+  - id: no_placeholders
+    type: forbidden_phrases
+    severity: error
+    message: "В описании не должно быть заглушек."
+    params:
+      phrases:
+        - "TODO"
+        - "TBD"
+        - "здесь будет"
+        - "описание отсутствует"
+        - "заглушка"
+
+  - id: min_length
+    type: min_length
+    severity: warning
+    message: "Описание слишком короткое."
+    params:
+      min_chars: 120

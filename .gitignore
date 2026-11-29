@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+.venv/
+venv/
+env/
+env.bak/
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Runtime data
+storage/
+!storage/.gitkeep
+models/
+.cache/
+*.log
+
+# Cloned external demo repositories (clone them locally, do not commit as embedded repos)
+examples/full-stack-fastapi-template/
+
+# Tests and tools
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.tox/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+./examples/full-stack-fastapi-template/
