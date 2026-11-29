@@ -1,7 +1,9 @@
 """Streamlit UI for DocForge.
 
-The page is intentionally linear: settings -> reference docs -> project ->
-generation -> result. This makes the workflow obvious for a first-time user.
+Структура:
+- Боковая панель: настройки API, Top-K, Max retries
+- Вкладки: Генерация / Актуализация / История
+- Каждая вкладка содержит свои результаты
 """
 
 from __future__ import annotations
@@ -18,11 +20,13 @@ st.set_page_config(
     page_title="DocForge",
     page_icon="📄",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",  # [Req 1]
 )
 
+# [Req 1] Добавили last_operation, чтобы каждая вкладка знала, её ли это результат
 for key, default in (
     ("last_report", None),
+    ("last_operation", None),  # "generate" | "actualize" | "history"
     ("last_markdown", None),
     ("last_openapi", None),
     ("ingest_message", None),
@@ -30,6 +34,11 @@ for key, default in (
 ):
     if key not in st.session_state:
         st.session_state[key] = default
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# API helpers (без изменений)
+# ─────────────────────────────────────────────────────────────────────────────
 
 
 def api_request(
@@ -70,6 +79,7 @@ def load_directories(base_url: str) -> list[str]:
 
 
 def render_downloads(report: dict[str, Any], base_url: str, key_prefix: str) -> None:
+    """Без изменений (Req 7 — уже сделано)."""
     run_id = report["run_id"]
     columns = st.columns(3)
 
@@ -109,14 +119,29 @@ def render_downloads(report: dict[str, Any], base_url: str, key_prefix: str) -> 
         )
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# render_report — переработан (Req 3, 4, 5, 6)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+STATUS_EMOJI = {
+    "generated": "✅",
+    "needs_review": "⚠️",
+    "failed": "❌",
+    "unchanged": "⏸",
+}
+
+
 def render_report(report: dict[str, Any], base_url: str) -> None:
     st.subheader(f"Результат запуска {report['run_id']}")
+
+    # [Req 4] Метрики наверху с эмодзи
     cols = st.columns(5)
-    cols[0].metric("Всего эндпоинтов", report.get("endpoints_total", 0))
-    cols[1].metric("Сгенерировано", report.get("generated", 0))
-    cols[2].metric("На ручную проверку", report.get("needs_review", 0))
-    cols[3].metric("Ошибок", report.get("failed", 0))
-    cols[4].metric("Без изменений", report.get("unchanged", 0))
+    cols[0].metric("📊 Всего эндпоинтов", report.get("endpoints_total", 0))
+    cols[1].metric("✅ Сгенерировано", report.get("generated", 0))
+    cols[2].metric("⚠️ На проверку", report.get("needs_review", 0))
+    cols[3].metric("❌ Ошибок", report.get("failed", 0))
+    cols[4].metric("⏸ Без изменений", report.get("unchanged", 0))
 
     if report.get("git_commit"):
         st.caption(f"Git: {report.get('git_branch') or '—'} / {report['git_commit'][:12]}")
@@ -125,342 +150,338 @@ def render_report(report: dict[str, Any], base_url: str) -> None:
 
     warnings = report.get("warnings", [])
     if warnings:
-        with st.expander(f"Предупреждения парсера: {len(warnings)}"):
+        with st.expander(f"⚠️ Предупреждения парсера: {len(warnings)}"):
             for warning in warnings:
                 st.write(f"- {warning}")
 
+    # [Req 3] Карточки вместо таблицы; [Req 5] цветовые замечания
     results = report.get("endpoint_results", [])
     if results:
-        st.markdown("#### Эндпоинты")
-        st.dataframe(
-            [
-                {
-                    "Эндпоинт": item["endpoint_id"],
-                    "Статус": item["status"],
-                    "Попыток": item.get("attempts", 0),
-                    "Ошибок": sum(
-                        1 for issue in item.get("issues", []) if issue.get("severity") == "error"
-                    ),
-                    "Предупреждений": sum(
-                        1 for issue in item.get("issues", []) if issue.get("severity") == "warning"
-                    ),
-                }
-                for item in results
-            ],
-            use_container_width=True,
-            hide_index=True,
-        )
-
-        st.markdown("#### Подробности по эндпоинтам")
+        st.markdown("#### 📋 Эндпоинты")
         for item in results:
-            with st.expander(f"{item['endpoint_id']} — {item['status']}"):
+            emoji = STATUS_EMOJI.get(item["status"], "❓")
+            label = f"{emoji} `{item['endpoint_id']}` — {item['status']}"
+            with st.expander(label):
                 if item.get("error"):
                     st.error(item["error"])
 
+                # Показываем сгенерированный текст сразу внутри карточки
+                if item.get("text"):
+                    st.markdown(item["text"])
+                    st.divider()
+
+                # [Req 5] Замечания — цветовая иерархия
                 issues = item.get("issues", [])
                 if issues:
-                    st.markdown("**Замечания проверки**")
-                    st.dataframe(
-                        [
-                            {
-                                "Правило": issue.get("rule_id"),
-                                "Уровень": issue.get("severity"),
-                                "Сообщение": issue.get("message"),
-                            }
-                            for issue in issues
-                        ],
-                        use_container_width=True,
-                        hide_index=True,
-                    )
+                    st.markdown("**🔍 Замечания проверки**")
+                    for issue in issues:
+                        severity = issue.get("severity", "info")
+                        msg = f"**{issue['rule_id']}**: {issue['message']}"
+                        if severity == "error":
+                            st.error(msg)
+                        elif severity == "warning":
+                            st.warning(msg)
+                        else:
+                            st.info(msg)
                 else:
-                    st.success("Замечаний нет.")
+                    st.success("✅ Замечаний нет.")
 
+                # Источники RAG — компактно
                 sources = item.get("sources", [])
                 if sources:
-                    st.markdown("**Какие примеры документации использовала RAG**")
-                    st.dataframe(
-                        [
-                            {
-                                "Источник": source.get("source"),
-                                "Раздел": source.get("heading"),
-                                "Близость": source.get("score"),
-                            }
-                            for source in sources
-                        ],
-                        use_container_width=True,
-                        hide_index=True,
-                    )
+                    st.markdown("**📚 Источники RAG**")
+                    for source in sources:
+                        score = source.get("score")
+                        score_str = f" (score={score})" if score is not None else ""
+                        st.caption(f"• {source.get('source')}{score_str}")
                 else:
-                    st.caption("RAG не нашёл примеров. Сгенерируйте документацию без контекста или проиндексируйте эталонные документы.")
+                    st.caption("RAG не нашёл примеров.")
 
-                if item.get("text"):
-                    with st.expander("Посмотреть сгенерированный текст"):
-                        st.markdown(item["text"])
-
+    # [Req 6] Diff — 4 колонки + expanders с деталями
     diff = report.get("diff")
     if diff:
-        st.markdown("#### Что изменилось с прошлого запуска")
-        for title, key in (("Добавлены", "added"), ("Изменены", "changed"), ("Удалены", "removed")):
-            entries = diff.get(key, [])
+        st.markdown("#### 🔄 Что изменилось с прошлого запуска")
+        added = diff.get("added", [])
+        changed = diff.get("changed", [])
+        removed = diff.get("removed", [])
+        unchanged = diff.get("unchanged", [])
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.success(f"➕ Добавлено: {len(added)}")
+        c2.info(f"✏️ Изменено: {len(changed)}")
+        c3.error(f"➖ Удалено: {len(removed)}")
+        c4.caption(f"⏸ Без изменений: {len(unchanged)}")
+
+        for title, entries, emoji in (
+            ("Добавлены", added, "➕"),
+            ("Изменены", changed, "✏️"),
+            ("Удалены", removed, "➖"),
+        ):
             if entries:
-                st.write(f"**{title}:** {', '.join(entry['endpoint_id'] for entry in entries)}")
-                for entry in entries:
-                    if entry.get("details"):
-                        st.caption(f"{entry['endpoint_id']}: " + "; ".join(entry["details"]))
+                with st.expander(f"{emoji} {title}: {len(entries)}"):
+                    for entry in entries:
+                        st.markdown(f"**`{entry['endpoint_id']}`**")
+                        for detail in entry.get("details") or []:
+                            st.markdown(f"  - {detail}")
 
     if report.get("artifacts"):
-        st.markdown("#### Скачать результат")
+        st.markdown("#### 💾 Скачать результат")
         render_downloads(report, base_url, key_prefix="main")
 
         if st.session_state.last_markdown:
-            with st.expander("Предпросмотр Markdown"):
+            with st.expander("👁 Предпросмотр Markdown"):
                 st.markdown(st.session_state.last_markdown)
         if st.session_state.last_openapi:
-            with st.expander("Предпросмотр OpenAPI"):
+            with st.expander("👁 Предпросмотр OpenAPI"):
                 st.code(st.session_state.last_openapi, language="json")
 
 
-# ---------------------------------------------------------------------------
-# Header
-# ---------------------------------------------------------------------------
+# ─────────────────────────────────────────────────────────────────────────────
+# [Req 1] Боковая панель с настройками
+# ─────────────────────────────────────────────────────────────────────────────
+
+with st.sidebar:
+    st.header("⚙️ Панель управления")
+
+    # 1. Сворачиваемая настройка подключения
+    with st.expander("🔌 Подключение к API", expanded=False):
+        api_base_url = st.text_input(
+            "Адрес API",
+            value=DEFAULT_API,
+            help="Docker: http://api:8000. Локально: http://localhost:8000.",
+        )
+
+    # 2. Постоянно видимая информация о системе
+    health = load_health(api_base_url)
+    if health:
+        st.success("✅ API доступен")
+        st.caption(f"LLM: {health['llm_provider']} / {health['llm_model']}")
+        st.caption(f"Эмбеддинги: {health['embedding_provider']}")
+        st.caption(f"Хранилище: {health['vector_store']}")
+        st.caption(f"RAG: {health['chunks']} фрагментов · правил: {health['rules']}")
+    else:
+        st.error("❌ API недоступен")
+        st.caption("Запустите `uvicorn app.main:app --port 8000`.")
+
+    st.divider()
+
+    # 3. Постоянно видимые параметры
+    st.subheader("🎛 Параметры")
+    top_k = st.slider(
+        "Top-K для RAG",
+        min_value=1,
+        max_value=10,
+        value=3,
+        help="Сколько фрагментов эталонной документации передавать в LLM.",
+    )
+    max_retries = st.slider(
+        "Повторных попыток",
+        min_value=0,
+        max_value=5,
+        value=2,
+        help="Сколько раз перегенерировать текст при ошибках проверки.",
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Заголовок
+# ─────────────────────────────────────────────────────────────────────────────
 
 st.title("📄 DocForge")
 st.markdown(
-    "**Автоматическая генерация и актуализация документации для REST API на Python/FastAPI.**"
-)
-st.markdown(
-    "DocForge читает код, находит эндпоинты, подбирает похожие примеры документации, "
+    "**Автоматическая генерация и актуализация документации для REST API на Python/FastAPI.** "
+    "DocForge читает код, находит эндпоинты, подбирает похожие примеры через RAG, "
     "генерирует описания с помощью LLM и проверяет результат по правилам."
 )
 
-st.info(
-    "Порядок работы: **1)** проиндексировать примеры документации → **2)** указать проект "
-    "и параметры → **3)** нажать «Сгенерировать документацию». "
-    "Результат появится внизу страницы."
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [Req 1] Вкладки
+# ─────────────────────────────────────────────────────────────────────────────
+
+tab_gen, tab_actual, tab_history = st.tabs(
+    ["🚀 Генерация", "🔄 Актуализация", "🕓 История"]
 )
 
-# ---------------------------------------------------------------------------
-# Connection settings
-# ---------------------------------------------------------------------------
 
-with st.expander("⚙️ Настройки подключения к API", expanded=False):
-    api_base_url = st.text_input(
-        "Адрес API",
-        value=DEFAULT_API,
-        help="Для Docker: http://api:8000. Для локального запуска: http://localhost:8000.",
-    )
-    st.caption(
-        "Менять нужно только если API запущен на другом адресе или порту. "
-        "В Docker этот адрес уже настроен через переменную DOCFORGE_API_URL."
-    )
+# ===================== ВКЛАДКА: Генерация =====================
+with tab_gen:
+    st.caption("Порядок: 1) индексировать примеры → 2) выбрать проект → 3) сгенерировать.")
 
-health = load_health(api_base_url)
-if health:
-    st.success(f"API доступен: {health['app']} {health['version']}")
-    st.caption(
-        f"LLM: {health['llm_provider']} / {health['llm_model']} · "
-        f"эмбеддинги: {health['embedding_provider']} · "
-        f"хранилище: {health['vector_store']} · "
-        f"фрагментов в RAG: {health['chunks']} · "
-        f"правил проверки: {health['rules']}"
-    )
-else:
-    st.error(
-        "API недоступен. Запустите `uvicorn app.main:app --port 8000` "
-        "или `docker compose up api`."
-    )
+    # --- Шаг 1: индексация ---
+    with st.container(border=True):
+        st.subheader("Шаг 1. Примеры документации для RAG")
+        st.markdown(
+            "RAG ищет похожие примеры в эталонной документации. "
+            "Без индексации LLM будет писать без примеров. "
+            "Индексацию достаточно выполнить один раз (или после изменения документов)."
+        )
+        reference_docs_path = st.text_input(
+            "Путь к эталонной документации",
+            value="knowledge/reference_docs",
+            key="ref_docs_path",
+        )
 
-# ---------------------------------------------------------------------------
-# Step 1: reference docs
-# ---------------------------------------------------------------------------
+        if st.button("📥 Индексировать документацию", use_container_width=True):
+            # [Req 2] st.status вместо st.spinner
+            with st.status("Индексация эталонной документации...", expanded=True) as status:
+                st.write("📖 Читаем файлы, режем на фрагменты, считаем эмбеддинги...")
+                response = api_request(
+                    api_base_url,
+                    "POST",
+                    "/api/v1/ingest",
+                    {"docs_path": reference_docs_path, "reset": True},
+                    timeout=600,
+                )
+                if response is not None:
+                    payload = response.json()
+                    st.session_state.ingest_message = (
+                        f"Проиндексировано фрагментов — {payload['chunks']}."
+                    )
+                    st.write(f"✅ Готово: {payload['chunks']} фрагментов.")
+                    status.update(label="✅ Индексация завершена", state="complete")
+                else:
+                    status.update(label="❌ Ошибка индексации", state="error")
 
-with st.container(border=True):
-    st.subheader("Шаг 1. Примеры документации для RAG")
-    st.markdown(
-        "RAG ищет похожие примеры в **эталонной документации**. "
-        "Без индексации LLM будет писать без примеров, и качество будет ниже. "
-        "Индексацию достаточно выполнить один раз (или после изменения эталонных документов)."
-    )
-    st.caption(
-        "Поддерживаются папки и файлы `.md`, `.markdown`, `.txt`. "
-        "Можно указать папку из тестового репозитория, например "
-        "`examples/full-stack-fastapi-template/backend/README.md`."
-    )
-    reference_docs_path = st.text_input(
-        "Путь к эталонной документации",
-        value="knowledge/reference_docs",
-        help="Папка или файл с примерами документации. Отсюда RAG берёт контекст.",
-    )
-    if st.button("Индексировать документацию", use_container_width=True):
-        with st.spinner("Читаем документы, режем на фрагменты и считаем эмбеддинги..."):
-            response = api_request(
-                api_base_url,
-                "POST",
-                "/api/v1/ingest",
-                {"docs_path": reference_docs_path, "reset": True},
-                timeout=600,
-            )
-        if response is not None:
-            payload = response.json()
-            st.session_state.ingest_message = (
-                f"Готово: проиндексировано фрагментов — {payload['chunks']}."
-            )
-            st.rerun()
+        if st.session_state.ingest_message:
+            st.success(st.session_state.ingest_message)
 
-    if st.session_state.ingest_message:
-        st.success(st.session_state.ingest_message)
+    # --- Шаг 2: проект ---
+    with st.container(border=True):
+        st.subheader("Шаг 2. Проект")
+        st.markdown(
+            "Укажите папку с Python-кодом FastAPI. DocForge **не запускает** код, "
+            "а только читает `.py`-файлы и ищет декораторы маршрутов."
+        )
+        available_dirs = load_directories(api_base_url)
+        current_source = st.session_state.get("source_path", "examples/sample_api")
+        if available_dirs and current_source not in available_dirs:
+            available_dirs = [current_source] + available_dirs
 
-# ---------------------------------------------------------------------------
-# Step 2: project and parameters
-# ---------------------------------------------------------------------------
-
-with st.container(border=True):
-    st.subheader("Шаг 2. Проект и параметры")
-    st.markdown(
-        "Укажите папку с Python-кодом FastAPI. DocForge **не запускает** этот код, "
-        "а только читает `.py`-файлы и ищет декораторы маршрутов."
-    )
-    available_dirs = load_directories(api_base_url)
-    current_source = st.session_state.get("source_path", "examples/sample_api")
-    if available_dirs and current_source not in available_dirs:
-        available_dirs = [current_source] + available_dirs
-
-    with st.expander("📁 Выбрать папку с кодом", expanded=True):
         if available_dirs:
             selected = st.selectbox(
-                "Доступные папки",
+                "📁 Доступные папки",
                 available_dirs,
                 index=available_dirs.index(current_source)
                 if current_source in available_dirs
                 else 0,
-                help="Показаны только папки внутри разрешённого корня examples.",
             )
-            if st.button("Выбрать эту папку", use_container_width=True):
+            if selected != current_source:
                 st.session_state.source_path = selected
-                st.rerun()
         else:
-            st.caption("Список папок недоступен. Введите путь вручную.")
             manual = st.text_input("Путь к папке", value=current_source)
             if manual != current_source:
                 st.session_state.source_path = manual
 
-    source_path = st.session_state.get("source_path", "examples/sample_api")
-    st.markdown(f"**Выбранная папка:** `{source_path}`")
-    st.caption(
-        "Список показывает папки внутри `examples`. "
-        "Если репозиторий лежит вне этой папки, измените `DOCFORGE_ALLOWED_SOURCE_ROOT` в `.env`."
-    )
+        source_path = st.session_state.get("source_path", "examples/sample_api")
+        st.caption(f"Выбрано: `{source_path}`")
 
-    col_top_k, col_retries = st.columns(2)
-    with col_top_k:
-        top_k = st.slider(
-            "Сколько примеров искать (Top-K)",
-            min_value=1,
-            max_value=10,
-            value=3,
-            help="Сколько фрагментов эталонной документации передавать в LLM. Больше — больше контекста, но медленнее.",
-        )
-    with col_retries:
-        max_retries = st.slider(
-            "Повторных попыток",
-            min_value=0,
-            max_value=5,
-            value=2,
-            help="Сколько раз перегенерировать текст, если проверка нашла ошибки.",
-        )
+    # --- Шаг 3: генерация ---
+    with st.container(border=True):
+        st.subheader("Шаг 3. Генерация")
 
-    st.caption(
-        "Top-K = 3 и 2 повторные попытки — нормальный старт. "
-        "Увеличивайте Top-K, если в документации много разных стилей."
-    )
-
-# ---------------------------------------------------------------------------
-# Step 3: generation
-# ---------------------------------------------------------------------------
-
-with st.container(border=True):
-    st.subheader("Шаг 3. Сгенерировать документацию")
-    st.markdown(
-        "Что произойдёт: DocForge разберёт код → найдёт эндпоинты → подберёт примеры через RAG → "
-        "сгенерирует текст через LLM → проверит параметры, модели и примеры → сохранит Markdown и OpenAPI."
-    )
-    if health and health.get("chunks", 0) == 0:
-        st.warning(
-            "RAG-база пуста. Сначала выполните шаг 1 — «Индексировать документацию». "
-            "Без этого LLM будет писать без примеров."
-        )
-    if health:
-        st.caption(
-            f"Текущая конфигурация: LLM {health['llm_provider']} / {health['llm_model']} · "
-            f"RAG: {health['chunks']} фрагментов · правил проверки: {health['rules']}."
-        )
-    st.caption(
-        "Ориентир по времени: 20–60 секунд на эндпоинт; для 20+ эндпоинтов генерация "
-        "может занять несколько минут. Каждый эндпоинт проходит до нескольких попыток."
-    )
-    if st.button("Сгенерировать документацию", type="primary", use_container_width=True):
-        with st.spinner("Разбираем код, ищем контекст, генерируем и проверяем..."):
-            response = api_request(
-                api_base_url,
-                "POST",
-                "/api/v1/generate",
-                {
-                    "source_path": source_path,
-                    "top_k": top_k,
-                    "max_retries": max_retries,
-                },
-            )
-        if response is not None:
-            report = response.json()
-            st.session_state.last_report = report
-            st.success(
-                f"Готово: {report['generated']} сгенерировано, "
-                f"{report['needs_review']} на ручную проверку, {report['failed']} с ошибками."
+        if health and health.get("chunks", 0) == 0:
+            st.warning(
+                "RAG-база пуста. Сначала выполните шаг 1 — «Индексировать документацию»."
             )
 
-# ---------------------------------------------------------------------------
-# Actualization
-# ---------------------------------------------------------------------------
+        if st.button("🚀 Сгенерировать документацию", type="primary", use_container_width=True):
+            # [Req 2] st.status
+            with st.status("Генерация документации...", expanded=True) as status:
+                st.write("📤 Отправка запроса к API...")
+                st.caption("API выполняет: парсинг AST → RAG-поиск → LLM-генерация → верификация.")
+                st.caption("Для больших API это может занять несколько минут.")
 
-with st.expander("🔄 Актуализировать документацию после изменений в коде", expanded=False):
-    st.markdown(
-        "Актуализация сравнивает текущий код с прошлым запуском. "
-        "Заново генерируются только **новые** и **изменённые** эндпоинты, "
-        "остальные копируются из прошлого запуска."
-    )
-    runs = load_runs(api_base_url)
-    if not runs:
-        st.info("Пока нет запусков. Сначала выполните генерацию.")
-    else:
-        run_options = {
-            f"{item['run_id']} — {item.get('source_path', '')} — "
-            f"{(item.get('git_commit') or '')[:8]}": item["run_id"]
-            for item in runs
-        }
-        selected_label = st.selectbox("С чем сравнивать", list(run_options))
-        if st.button("Актуализировать документацию", use_container_width=True):
-            with st.spinner("Сравниваем структуру API и перегенерируем изменённое..."):
                 response = api_request(
                     api_base_url,
                     "POST",
-                    "/api/v1/actualize",
+                    "/api/v1/generate",
                     {
                         "source_path": source_path,
-                        "previous_run_id": run_options[selected_label],
                         "top_k": top_k,
                         "max_retries": max_retries,
                     },
                 )
-            if response is not None:
-                report = response.json()
-                st.session_state.last_report = report
-                st.success("Актуализация завершена. Результат — ниже.")
+                if response is not None:
+                    report = response.json()
+                    st.session_state.last_report = report
+                    st.session_state.last_operation = "generate"
+                    st.write(
+                        f"✅ Готово. Сгенерировано: {report['generated']}, "
+                        f"на проверку: {report['needs_review']}, "
+                        f"ошибок: {report['failed']}."
+                    )
+                    status.update(label="✅ Генерация завершена", state="complete")
+                else:
+                    status.update(label="❌ Ошибка генерации", state="error")
 
-# ---------------------------------------------------------------------------
-# History
-# ---------------------------------------------------------------------------
+    # Результат — только если последняя операция была здесь
+    if st.session_state.last_report and st.session_state.last_operation == "generate":
+        st.divider()
+        render_report(st.session_state.last_report, api_base_url)
 
-with st.expander("🕓 История запусков", expanded=False):
+
+# ===================== ВКЛАДКА: Актуализация =====================
+with tab_actual:
+    with st.container(border=True):
+        st.subheader("Актуализация документации")
+        st.markdown(
+            "Сравнивает текущий код с прошлым запуском. Заново генерируются только "
+            "**новые** и **изменённые** эндпоинты, остальные копируются из прошлого запуска."
+        )
+        runs = load_runs(api_base_url)
+        if not runs:
+            st.info("Запусков пока нет. Сначала выполните генерацию во вкладке «🚀 Генерация».")
+        else:
+            run_options = {
+                f"{item['run_id']} — {(item.get('source_path') or '')} — "
+                f"{(item.get('git_commit') or '')[:8]}": item["run_id"]
+                for item in runs
+            }
+            selected_label = st.selectbox("С чем сравнивать", list(run_options))
+
+            if st.button(
+                "🔄 Актуализировать документацию",
+                type="primary",
+                use_container_width=True,
+            ):
+                source_path = st.session_state.get("source_path", "examples/sample_api")
+                # [Req 2] st.status
+                with st.status("Актуализация...", expanded=True) as status:
+                    st.write("🔍 Сравниваем структуру API с прошлым запуском...")
+                    st.write("🎯 Перегенерируем только изменённые и новые эндпоинты...")
+
+                    response = api_request(
+                        api_base_url,
+                        "POST",
+                        "/api/v1/actualize",
+                        {
+                            "source_path": source_path,
+                            "previous_run_id": run_options[selected_label],
+                            "top_k": top_k,
+                            "max_retries": max_retries,
+                        },
+                    )
+                    if response is not None:
+                        report = response.json()
+                        st.session_state.last_report = report
+                        st.session_state.last_operation = "actualize"
+                        st.write(
+                            f"✅ Готово. Новых: {report['generated']}, "
+                            f"без изменений: {report['unchanged']}, "
+                            f"на проверку: {report['needs_review']}."
+                        )
+                        status.update(label="✅ Актуализация завершена", state="complete")
+                    else:
+                        status.update(label="❌ Ошибка актуализации", state="error")
+
+    if st.session_state.last_report and st.session_state.last_operation == "actualize":
+        st.divider()
+        render_report(st.session_state.last_report, api_base_url)
+
+
+# ===================== ВКЛАДКА: История =====================
+with tab_history:
     runs = load_runs(api_base_url)
     if not runs:
         st.info("Запусков пока нет.")
@@ -474,10 +495,10 @@ with st.expander("🕓 История запусков", expanded=False):
                     "Commit": (item.get("git_commit") or "")[:12],
                     "Начало": item.get("started_at"),
                     "Всего": item.get("endpoints_total"),
-                    "Сгенерировано": item.get("generated"),
-                    "На проверку": item.get("needs_review"),
-                    "Ошибок": item.get("failed"),
-                    "Без изменений": item.get("unchanged"),
+                    "✅": item.get("generated"),
+                    "⚠️": item.get("needs_review"),
+                    "❌": item.get("failed"),
+                    "⏸": item.get("unchanged"),
                 }
                 for item in runs
             ],
@@ -485,40 +506,30 @@ with st.expander("🕓 История запусков", expanded=False):
             hide_index=True,
         )
         selected = st.selectbox("Показать отчёт", [item["run_id"] for item in runs])
-        if st.button("Загрузить выбранный отчёт"):
-            response = api_request(api_base_url, "GET", f"/api/v1/runs/{selected}", timeout=60)
+        if st.button("📂 Загрузить выбранный отчёт"):
+            response = api_request(
+                api_base_url, "GET", f"/api/v1/runs/{selected}", timeout=60
+            )
             if response is not None:
                 st.session_state.last_report = response.json()
-                st.success("Отчёт загружен. Результат — ниже.")
+                st.session_state.last_operation = "history"
 
-# ---------------------------------------------------------------------------
-# Result
-# ---------------------------------------------------------------------------
+    if st.session_state.last_report and st.session_state.last_operation == "history":
+        st.divider()
+        render_report(st.session_state.last_report, api_base_url)
 
-if st.session_state.last_report:
-    st.divider()
-    render_report(st.session_state.last_report, api_base_url)
-else:
-    st.divider()
-    st.caption("Здесь появится результат генерации или актуализации.")
 
-# ---------------------------------------------------------------------------
-# Status help
-# ---------------------------------------------------------------------------
+# ─────────────────────────────────────────────────────────────────────────────
+# Справка по статусам (внизу)
+# ─────────────────────────────────────────────────────────────────────────────
 
-with st.expander("ℹ️ Что означают статусы и кнопки", expanded=False):
+st.divider()
+with st.expander("ℹ️ Справка по статусам", expanded=False):
     st.markdown(
         """
-- **Сгенерировано** — текст прошёл проверку, его можно использовать.
-- **На ручную проверку** — после всех попыток остались ошибки; текст сохранён, но его нужно проверить человеку.
-- **Ошибка** — LLM или пайплайн не смогли получить результат; смотрите сообщение в подробностях.
-- **Без изменений** — при актуализации эндпоинт не менялся и был скопирован из прошлого запуска.
-
-Кнопки:
-- **Индексировать документацию** — загрузить примеры в RAG-базу. Обычно один раз перед первой генерацией.
-- **Сгенерировать документацию** — полный проход по коду и создание новых файлов.
-- **Актуализировать документацию** — сравнить с прошлым запуском и обновить только изменённое.
-- **Загрузить выбранный отчёт** — открыть старый запуск без повторной генерации.
-- **Скачать Markdown / OpenAPI / структуру API** — забрать готовые артефакты.
+- **✅ Сгенерировано** — текст прошёл проверку по правилам.
+- **⚠️ На ручную проверку** — после всех попыток остались ошибки; текст сохранён, но его нужно проверить человеку.
+- **❌ Ошибка** — LLM или пайплайн не смогли получить результат.
+- **⏸ Без изменений** — при актуализации эндпоинт не менялся и был скопирован из прошлого запуска.
 """
-    )
+    )    
